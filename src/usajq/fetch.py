@@ -123,13 +123,14 @@ class State:
         self.path = Path(path or config.STATE_FILE)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.latest = {}
+        self.errors = {}  # errors in a row since the last other outcome, per id
         self.times = []
         if self.path.exists():
             for line in self.path.read_text().splitlines():
                 if not line.strip():
                     continue
                 rec = json.loads(line)
-                self.latest[(rec["portal"], rec["id"])] = rec
+                self._count(rec)
                 self.times.append(rec["ts"])
 
     def done(self, portal, qid, retry_errors=2, published=None):
@@ -148,8 +149,15 @@ class State:
         if rec["outcome"] == "not_found":
             return True
         if rec["outcome"] == "error":
-            return rec.get("attempts", 1) >= retry_errors
+            # errors in a row, not all attempts: an id fetched ok, never published and asked for again
+            # gets its full retries if the new fetch errors
+            return self.errors.get((portal, qid), 1) >= retry_errors
         return False
+
+    def _count(self, rec):
+        key = (rec["portal"], rec["id"])
+        self.latest[key] = rec
+        self.errors[key] = self.errors.get(key, 0) + 1 if rec["outcome"] == "error" else 0
 
     def ok_unpublished(self, portal, qid, published):
         """True when the latest outcome is ok but the id is not in the published set."""
@@ -162,7 +170,7 @@ class State:
                "attempts": prev.get("attempts", 0) + 1, **extra}
         with open(self.path, "a") as f:
             f.write(json.dumps(rec) + "\n")
-        self.latest[(portal, qid)] = rec
+        self._count(rec)
         self.times.append(rec["ts"])
         return rec
 

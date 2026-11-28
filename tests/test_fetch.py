@@ -221,3 +221,18 @@ def test_a_real_block_page_is_still_blocked():
         assert fetch.classify_text(200, page) == ("blocked", "block marker in page")
     # a block page that names the fields but has no questionnaire content stays blocked
     assert fetch.classify_text(200, "Position Title Agency Loading... unusual traffic from your network")[0] == "blocked"
+
+
+def test_error_retries_count_errors_in_a_row(tmp_path):
+    # 13122996 and three others: ok on 2026-11-28 (never published), asked for again, one "app error page".
+    # Counting every attempt made that one error look like the second, so the id was never tried again.
+    p = tmp_path / "a.jsonl"
+    s = fetch.State(p)
+    s.add("usastaffing", "1", "ok")
+    s.add("usastaffing", "1", "error")
+    assert not fetch.State(p).done("usastaffing", "1", published=set())  # one error after an ok: retry
+    s.add("usastaffing", "1", "error")
+    assert fetch.State(p).done("usastaffing", "1", published=set())  # two in a row: stop
+    s.add("usastaffing", "2", "error")
+    s.add("usastaffing", "2", "error")
+    assert fetch.State(p).done("usastaffing", "2")  # unchanged for ids that only ever errored
