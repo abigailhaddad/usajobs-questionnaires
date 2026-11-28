@@ -38,3 +38,15 @@ def test_parse_share_catches_a_layout_change():
     assert any("page layout may have changed" in x for x in p)
     # a small batch is too small to judge
     assert health.check(att("ok", 5), DAY, {"ok": 1, "no_questions": 4}) == []
+
+
+def test_a_false_block_on_a_rendered_questionnaire_does_not_fail_the_run():
+    # The record the 2026-11-28 run wrote for usastaffing 13051336 ("rate limiting" in the qualification text)
+    rec = {"portal": "usastaffing", "id": "13051336", "outcome": "blocked", "ts": f"{DAY}T17:18:49+00:00",
+           "http_status": 200, "note": "block marker in page",
+           "snippet": "Position Title\nCOMPUTER SCIENTIST\nAgency\nDefense Counterintelligence and Security Agency\n"
+                      "Announcement Number\nDCSA-26-13051336-P\n"}
+    assert health.check(att("ok", 50) + [rec], DAY) == []
+    # a real refusal still fails it: a 403, or a 200 block page without the questionnaire header
+    for bad in ({**rec, "http_status": 403}, {**rec, "snippet": "Access Denied. Verify you are a human."}):
+        assert any("refused" in x for x in health.check(att("ok", 50) + [bad], DAY))

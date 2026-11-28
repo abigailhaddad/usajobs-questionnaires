@@ -192,3 +192,32 @@ def test_pick_refetches_ok_but_unpublished_first(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(SystemExit):
         bf.pick(SimpleNamespace(have=str(tmp_path / "missing.csv"), portal="usastaffing", years=None, per_year=None), s)
+
+
+# Real text from usastaffing 13051336 (fetched 2026-11-28). The run of 2026-11-28 stopped on it as "blocked".
+DCSA_13051336 = (
+    "Position Title\nCOMPUTER SCIENTIST\nAgency\nDefense Counterintelligence and Security Agency\n"
+    "Announcement Number\nDCSA-26-13051336-P\nOpens in new window\nOpen Period\nSep 01, 2026 to Sep 14, 2026\n"
+    "For preview purposes only. To apply, please return to the USAJOBS announcement and click the Apply button.\n"
+    + "Question text. " * 40 +
+    "Experience architecting and managing high-volume API connections to numerous external data providers "
+    "(to include managing rate limiting, error handling, and token authentication). Experience establishing "
+    "rigorous coding standards and technical debt governance."
+)
+
+
+def test_marker_words_inside_a_questionnaire_are_not_a_block():
+    assert "rate limit" in DCSA_13051336.lower()
+    assert fetch.classify_text(200, DCSA_13051336) == ("ok", "")
+    # 403 and 429 are refusals whatever the page says
+    assert fetch.classify_text(403, DCSA_13051336)[0] == "blocked"
+    assert fetch.classify_text(429, DCSA_13051336)[0] == "blocked"
+
+
+def test_a_real_block_page_is_still_blocked():
+    for page in ("Access Denied. You don't have permission to access this server. " * 20,
+                 "Please verify you are a human. Complete the captcha to continue.",
+                 "Too many requests. Rate limit exceeded, try again later."):
+        assert fetch.classify_text(200, page) == ("blocked", "block marker in page")
+    # a block page that names the fields but has no questionnaire content stays blocked
+    assert fetch.classify_text(200, "Position Title Agency Loading... unusual traffic from your network")[0] == "blocked"

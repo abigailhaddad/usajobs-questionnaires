@@ -19,6 +19,14 @@ def load_attempts(path):
     return [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
 
 
+def false_block(a):
+    """A "blocked" record that was really a rendered questionnaire: HTTP 200 and the stored snippet has the
+    questionnaire header. Before fetch.classify_text checked for questionnaire content first, a marker phrase
+    in the question text ("rate limiting" in usastaffing 13051336) was recorded as a block."""
+    sn = (a.get("snippet") or "").lower()
+    return a.get("http_status") == 200 and "position title" in sn and "announcement number" in sn
+
+
 def check(attempts, today, batch_status=None, expected_min_attempts=1):
     """Return a list of problems (empty means healthy).
 
@@ -29,7 +37,7 @@ def check(attempts, today, batch_status=None, expected_min_attempts=1):
     todays = [a for a in attempts if a["ts"].startswith(today)]
     if len(todays) < expected_min_attempts:
         problems.append(f"only {len(todays)} attempts today (expected at least {expected_min_attempts})")
-    if any(a["outcome"] == "blocked" for a in todays):
+    if any(a["outcome"] == "blocked" and not false_block(a) for a in todays):
         problems.append("the site refused a request today (outcome blocked); a person must look before the next run")
     recent = attempts[-WINDOW:]
     if len(recent) >= 20:

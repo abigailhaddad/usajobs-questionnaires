@@ -97,12 +97,16 @@ def classify_text(status, text):
         return "blocked", f"http {status}"
     if status and status >= 500:
         return "error", f"http {status}"
+    # A rendered questionnaire is ok even if its text uses a marker phrase: question and qualification text
+    # can say "rate limit" or "access denied" (usastaffing 13051336, a computer scientist questionnaire, says
+    # "managing rate limiting, error handling, and token authentication"). The markers only mean a refusal
+    # on a page without questionnaire content.
+    if status != 404 and "position title" in low and "announcement number" in low and len(text) >= 500:
+        return "ok", ""
     if any(m in low for m in BLOCK_MARKERS):
         return "blocked", "block marker in page"
     if status == 404:
         return "not_found", "http 404"
-    if "position title" in low and "announcement number" in low and len(text) >= 500:
-        return "ok", ""
     if any(m in low for m in NOT_FOUND_MARKERS):
         return "not_found", "page says not found"
     if "has encountered an error" in low:
