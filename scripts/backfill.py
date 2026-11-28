@@ -8,7 +8,9 @@
 Picks ids from data/id_inventory.parquet plus data/id_inventory_updates/*.parquet (announcements first seen in config.MIN_YEAR, 2025, or later,
 unless --years says otherwise), newest first, skips any id the state file already
 settled and any id listed in --have (a file with one "portal,id" per line, or a folder of
-usastaffing_<id>.txt / monster_<id>.txt files). Stops at once on any refusal (exit code 3).
+usastaffing_<id>.txt / monster_<id>.txt files). With --have, an id the state file marks ok but that is
+not in --have (fetched, never published) is asked for again, ahead of everything else. Stops at once on
+any refusal (exit code 3).
 """
 import argparse
 import asyncio
@@ -49,10 +51,18 @@ def pick(args, state):
         f"select questionnaire_id, portal, url, first_seen_month from read_parquet([{files}]) "
         "where questionnaire_id is not null and questionnaire_id <> ''"
     ).fetchdf()
+    if args.have and not Path(args.have).exists():
+        # Without the published list every fetched id would look unpublished and be asked for again.
+        raise SystemExit(f"--have {args.have} does not exist")
     have = have_ids(args.have)
+    # With --have, an id counts as collected only once it is on Hugging Face: an ok in the state file whose
+    # publish failed or never ran is fetched again. Without --have (local runs), ok in the state file is enough.
+    published = have if args.have else None
     rows = []
+    redo = set()
     for r in inv.itertuples():
-        if (r.portal, r.questionnaire_id) in have or state.done(r.portal, r.questionnaire_id):
+        key = (r.portal, r.questionnaire_id)
+        if key in have or state.done(r.portal, r.questionnaire_id, published=published):
             continue
         if args.portal != "all" and r.portal != args.portal:
             continue
@@ -63,8 +73,10 @@ def pick(args, state):
         elif int(year) < config.MIN_YEAR:
             continue
         rows.append((year, r.first_seen_month, r.portal, r.questionnaire_id, r.url))
-    # newest first, then spread by year when asked
-    rows.sort(key=lambda x: (x[1], x[3]), reverse=True)
+        if published is not None and state.ok_unpublished(r.portal, r.questionnaire_id, published):
+            redo.add(key)
+    # fetched-but-unpublished ids first (so the daily cap cannot starve them), then newest first
+    rows.sort(key=lambda x: ((x[2], x[3]) in redo, x[1], x[3]), reverse=True)
     if args.per_year:
         # an evenly spaced sample from each year and portal, so a small run covers the whole year
         groups = {}
@@ -75,8 +87,10 @@ def pick(args, state):
             n = min(args.per_year, len(g))
             step = len(g) / n
             out.extend(g[int(i * step)] for i in range(n))
-        out.sort(key=lambda x: (x[1], x[3]), reverse=True)
+        out.sort(key=lambda x: ((x[2], x[3]) in redo, x[1], x[3]), reverse=True)
         rows = out
+    if redo:
+        print(f"fetched before but not on Hugging Face, asked for again first: {len(redo)}")
     return rows
 
 

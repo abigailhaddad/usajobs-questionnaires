@@ -128,15 +128,29 @@ class State:
                 self.latest[(rec["portal"], rec["id"])] = rec
                 self.times.append(rec["ts"])
 
-    def done(self, portal, qid, retry_errors=2):
+    def done(self, portal, qid, retry_errors=2, published=None):
+        """True when this id needs no more requests.
+
+        published: the set of (portal, id) already on Hugging Face. When given, an id whose latest
+        outcome is ok counts as done only if it is in that set. A fetch that never got published (a
+        failed or skipped publish step, or a local test batch) is asked for again. Without the set,
+        ok alone counts as done (for local runs that cannot read the dataset).
+        """
         rec = self.latest.get((portal, qid))
         if not rec:
             return False
-        if rec["outcome"] in ("ok", "not_found"):
+        if rec["outcome"] == "ok":
+            return True if published is None else (portal, qid) in published
+        if rec["outcome"] == "not_found":
             return True
         if rec["outcome"] == "error":
             return rec.get("attempts", 1) >= retry_errors
         return False
+
+    def ok_unpublished(self, portal, qid, published):
+        """True when the latest outcome is ok but the id is not in the published set."""
+        rec = self.latest.get((portal, qid))
+        return bool(rec) and rec["outcome"] == "ok" and (portal, qid) not in published
 
     def add(self, portal, qid, outcome, **extra):
         prev = self.latest.get((portal, qid), {})

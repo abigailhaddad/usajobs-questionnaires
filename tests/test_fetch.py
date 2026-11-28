@@ -131,3 +131,64 @@ def test_rendered_wait_needs_header_values():
     # read in that gap, with the labels but no title, agency or announcement number.
     assert "Position Title" in fetch.RENDERED_JS  # only inside the header-values pattern
     assert "(?!Agency" in fetch.RENDERED_JS
+
+
+def test_ok_counts_as_done_only_once_published(tmp_path):
+    # A fetch whose publish failed or never ran (the 300-id local batch of 2026-11-06) must be asked for again.
+    s = fetch.State(tmp_path / "a.jsonl")
+    s.add("usastaffing", "1", "ok")
+    s.add("usastaffing", "2", "ok")
+    s.add("usastaffing", "3", "not_found")
+    s.add("usastaffing", "4", "error")
+    s.add("usastaffing", "4", "error")
+    s.add("usastaffing", "5", "blocked")
+    pub = {("usastaffing", "1")}
+    assert s.done("usastaffing", "1", published=pub)
+    assert not s.done("usastaffing", "2", published=pub)  # ok but not on Hugging Face
+    assert s.done("usastaffing", "3", published=pub)  # not_found, error and blocked are unchanged
+    assert s.done("usastaffing", "4", published=pub)
+    assert not s.done("usastaffing", "5", published=pub)
+    assert s.done("usastaffing", "2")  # without the published set, ok alone is enough (local runs)
+    assert s.ok_unpublished("usastaffing", "2", pub) and not s.ok_unpublished("usastaffing", "1", pub)
+    assert not s.ok_unpublished("usastaffing", "3", pub)
+
+
+def _backfill_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("backfill", Path(__file__).resolve().parents[1] / "scripts" / "backfill.py")
+    bf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bf)
+    return bf
+
+
+def test_pick_refetches_ok_but_unpublished_first(tmp_path, monkeypatch):
+    import pandas as pd
+    from types import SimpleNamespace
+    from usajq import config
+    inv = pd.DataFrame({
+        "questionnaire_id": ["10", "11", "12", "13", "14", "15"],
+        "portal": ["usastaffing"] * 6,
+        "url": [""] * 6,
+        "first_seen_month": ["2026-11", "2026-10", "2025-01", "2026-11", "2026-09", "2024-05"],
+    })
+    (tmp_path / "data").mkdir()
+    inv.to_parquet(tmp_path / "data" / "id_inventory.parquet")
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    s = fetch.State(tmp_path / "s.jsonl")
+    s.add("usastaffing", "10", "ok")         # ok and published: skip
+    s.add("usastaffing", "12", "ok")         # ok, not published, oldest month: must come first anyway
+    s.add("usastaffing", "13", "not_found")  # settled
+    s.add("usastaffing", "15", "ok")         # ok, not published, but before MIN_YEAR: out of scope as before
+    have = tmp_path / "have.csv"
+    have.write_text("usastaffing,10\nusastaffing,14\n")
+    bf = _backfill_module()
+    args = SimpleNamespace(have=str(have), portal="usastaffing", years=None, per_year=None)
+    ids = [r[3] for r in bf.pick(args, s)]
+    assert ids == ["12", "11"]
+    # without --have the old rule holds: ok in the state file is enough
+    args = SimpleNamespace(have=None, portal="usastaffing", years=None, per_year=None)
+    assert [r[3] for r in bf.pick(args, s)] == ["11", "14"]
+    # a --have path that does not exist must stop the run, not re-fetch every ok id
+    import pytest
+    with pytest.raises(SystemExit):
+        bf.pick(SimpleNamespace(have=str(tmp_path / "missing.csv"), portal="usastaffing", years=None, per_year=None), s)
