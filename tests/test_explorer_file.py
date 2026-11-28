@@ -82,3 +82,29 @@ def test_commit_does_not_retry_other_errors():
     with pytest.raises(Exception, match="some other"):
         exp.commit_with_retry(api, lambda: [], "m", waits=(1, 2, 3), sleep=waits.append)
     assert api.calls == 1 and waits == []
+
+
+class _Resp:
+    def __init__(self, status):
+        self.status_code = status
+
+
+class _HTTPErr(Exception):
+    def __init__(self, status):
+        super().__init__(f"HTTP {status}")
+        self.response = _Resp(status)
+
+
+def test_commit_retries_rate_limits_and_server_errors():
+    api, waits = FakeApi([_HTTPErr(429), _HTTPErr(503), ConnectionError("reset")]), []
+    assert exp.commit_with_retry(api, lambda: [], "m", waits=(1, 2, 3), sleep=waits.append) == "ok"
+    assert api.calls == 4 and waits == [1, 2, 3]
+
+
+def test_commit_does_not_retry_auth_errors():
+    import pytest
+
+    api, waits = FakeApi([_HTTPErr(401)]), []
+    with pytest.raises(_HTTPErr):
+        exp.commit_with_retry(api, lambda: [], "m", waits=(1, 2, 3), sleep=waits.append)
+    assert api.calls == 1 and waits == []

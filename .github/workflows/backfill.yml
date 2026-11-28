@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: write   # to commit state/attempts.jsonl
+  issues: write     # the failure step opens or comments on an issue
 
 concurrency:
   group: backfill-questionnaires
@@ -117,3 +118,13 @@ jobs:
           if [ "$fetch" != "0" ]; then echo "backfill.py exited $fetch"; exit "$fetch"; fi
           if [ "$health" != "0" ]; then echo "The health check found a problem."; exit 1; fi
           if [ -z "$HF_TOKEN" ]; then echo "HF_TOKEN is not set: nothing was published."; exit 1; fi
+
+      - name: Open or comment on issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          title="Backfill questionnaires failed"
+          body="Run failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (backfill.py exit code: ${{ steps.fetch.outputs.code || 'not reached' }}; publish: ${{ steps.publish.outcome }}). 3 = the site refused a request; 4 = nothing came back that looks like a questionnaire. If the fetch succeeded but the publish did not, state/attempts.jsonl now marks this batch's ids done although they are not on Hugging Face."
+          num=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
+          if [ -n "$num" ]; then gh issue comment "$num" --body "$body"; else gh issue create --title "$title" --body "$body"; fi

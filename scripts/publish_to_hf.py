@@ -17,6 +17,7 @@ import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from usajq import config  # noqa: E402
+from usajq.hub import commit_with_retry  # noqa: E402
 
 TABLES = ("questionnaires", "questions", "sections")
 GOOD_STATUS = {"ok", "ok_missing_header", "no_questions", "html_shell", "login_page", "not_a_questionnaire", "monster_not_parsed"}
@@ -121,10 +122,10 @@ def main():
 
     api = HfApi(token=os.environ.get("HF_TOKEN"))
     api.create_repo(config.HF_DATASET, repo_type="dataset", exist_ok=True)
-    api.create_commit(
-        repo_id=config.HF_DATASET, repo_type="dataset",
-        operations=[CommitOperationAdd(path_in_repo=d, path_or_fileobj=str(s)) for d, s in ops_plan.items()],
-        commit_message=f"Add {args.tag}: {facts['questionnaires']:,} questionnaires, {facts['questions']:,} questions",
+    commit_with_retry(
+        api,
+        lambda: [CommitOperationAdd(path_in_repo=d, path_or_fileobj=str(s)) for d, s in ops_plan.items()],
+        f"Add {args.tag}: {facts['questionnaires']:,} questionnaires, {facts['questions']:,} questions",
     )
     print("committed")
     return 0
