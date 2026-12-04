@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Count and list every questionnaire link in the announcement dataset, read over HTTPS.
+"""Count and list every questionnaire link in the announcement dataset.
 
-Reads only the columns it needs, one monthly file at a time, and writes small per-month
-Parquet parts to build/inventory_parts/. Nothing big is downloaded to disk.
+Downloads one monthly file at a time in a single request (not DuckDB range reads over hf://, which send a
+request per row group and column and count against the account's Hugging Face rate limit), reads the columns it
+needs from the local copy, deletes the copy, and writes small per-month Parquet parts to build/inventory_parts/.
 
     python3 scripts/inventory.py            # all months, resumable
     python3 scripts/inventory.py --combine  # combine the parts into data/id_inventory.parquet
@@ -19,6 +20,7 @@ import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from usajq import config  # noqa: E402
+from usajq.hf_files import download_file  # noqa: E402
 from usajq.inventory_merge import load_inventory, new_rows, write_update  # noqa: E402
 
 PARTS = config.BUILD_DIR / "inventory_parts"
@@ -39,7 +41,14 @@ def one_month(con, name, parts=None, force=False):
     out = parts / (Path(name).stem + ".parquet")
     if out.exists() and not force:
         return "skip"
-    src = f"hf://datasets/{config.ANNOUNCEMENTS_DATASET}/{name}"
+    dl = config.BUILD_DIR / "inventory_download"
+    try:
+        return _one_month(con, name, parts, out, download_file(config.ANNOUNCEMENTS_DATASET, name, dl))
+    finally:
+        shutil.rmtree(dl, ignore_errors=True)
+
+
+def _one_month(con, name, parts, out, src):
     sql = f"""
     copy (
       with a as (
@@ -128,7 +137,6 @@ def update(months, retries=3):
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     con = duckdb.connect()
-    con.execute("install httpfs; load httpfs")
     read = []
     for name in names:
         for attempt in range(retries):
@@ -183,7 +191,6 @@ def main():
         print("combined")
         return
     con = duckdb.connect()
-    con.execute("install httpfs; load httpfs")
     for name in month_files():
         if args.only and Path(name).stem != args.only:
             continue

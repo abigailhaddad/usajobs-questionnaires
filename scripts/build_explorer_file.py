@@ -5,7 +5,8 @@
     python3 scripts/build_explorer_file.py --upload     # also replace explorer/questionnaires.parquet on Hugging Face
 
 The published table is a folder of part files, one per batch, so it grows by a file a day. The explorer
-reads every part with range requests, one after another, and each new file makes it slower. This copy is
+reads every part with range requests, one after another, and each new file makes it slower. (This script reads
+the parts whole, in one snapshot_download, not over hf://: see usajq/hf_files.py.) This copy is
 every published row with every column except raw_text (about 90% of the bytes, and the explorer never
 shows it), in a single file with a single row group. It is rebuilt from the published parts after each
 batch, so it never holds anything the parts don't. The parts under data/ stay the record; this file sits
@@ -27,9 +28,8 @@ DROP = "raw_text"
 
 
 def build(sources, out: Path):
-    """Write the copy from `sources` (paths or URLs of the part files). Return (problems, facts)."""
+    """Write the copy from `sources` (local paths of the part files). Return (problems, facts)."""
     c = duckdb.connect()
-    c.execute("install httpfs; load httpfs")
     src = "read_parquet([" + ", ".join(f"'{s}'" for s in sources) + "], union_by_name=true)"
     cols = [r[0] for r in c.execute(f"describe select * from {src}").fetchall()]
     keep = [x for x in cols if x != DROP]
@@ -75,14 +75,15 @@ def main():
     args = ap.parse_args()
     from huggingface_hub import CommitOperationAdd, HfApi
 
+    from usajq.hf_files import download_parts
+
     api = HfApi(token=os.environ.get("HF_TOKEN"))
-    files = sorted(f for f in api.list_repo_files(config.HF_DATASET, repo_type="dataset")
-                   if f.startswith("data/questionnaires/") and f.endswith(".parquet"))
+    files = download_parts(config.HF_DATASET, "data/questionnaires/")
     if not files:
         print("no published questionnaire files")
         return 1
     out = Path(args.out)
-    problems, facts = build([f"hf://datasets/{config.HF_DATASET}/{f}" for f in files], out)
+    problems, facts = build([str(p) for _, p in files], out)
     print("explorer copy:", facts)
     if problems:
         print("PROBLEMS:")
