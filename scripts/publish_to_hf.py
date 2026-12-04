@@ -66,19 +66,18 @@ def check_release(rel: Path):
 
 def remote_overlap(rel: Path):
     """Ids in this release that are already published. Empty if the dataset does not exist yet."""
-    from huggingface_hub import HfApi
     from huggingface_hub.utils import RepositoryNotFoundError
 
-    api = HfApi()
+    from usajq.hf_files import download_parts
+
     try:
-        files = [f for f in api.list_repo_files(config.HF_DATASET, repo_type="dataset") if f.startswith("data/questionnaires/")]
+        files = download_parts(config.HF_DATASET, "data/questionnaires/", suffix="")
     except RepositoryNotFoundError:
         return None, 0
     if not files:
         return [], 0
     c = duckdb.connect()
-    c.execute("install httpfs; load httpfs")
-    urls = ", ".join(f"'hf://datasets/{config.HF_DATASET}/{f}'" for f in files)
+    urls = ", ".join(f"'{p}'" for _, p in files)
     n, = c.execute(
         f"select count(*) from (select portal, questionnaire_id from '{rel / 'questionnaires.parquet'}') a "
         f"join (select portal, questionnaire_id from read_parquet([{urls}])) b using (portal, questionnaire_id)").fetchone()

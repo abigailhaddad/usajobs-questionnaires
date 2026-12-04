@@ -14,13 +14,14 @@ from usajq import config  # noqa: E402
 
 
 def main():
-    from huggingface_hub import HfApi
     from huggingface_hub.utils import RepositoryNotFoundError
+
+    from usajq.hf_files import download_parts
 
     out = config.BUILD_DIR / "have.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
-        files = [f for f in HfApi().list_repo_files(config.HF_DATASET, repo_type="dataset") if f.startswith("data/questionnaires/")]
+        files = download_parts(config.HF_DATASET, "data/questionnaires/", suffix="")
     except RepositoryNotFoundError:
         files = []
     if not files:
@@ -28,8 +29,7 @@ def main():
         print("dataset not published yet: using data/collected_ids_2025_release.csv")
         return
     c = duckdb.connect()
-    c.execute("install httpfs; load httpfs")
-    urls = ", ".join(f"'hf://datasets/{config.HF_DATASET}/{f}'" for f in files)
+    urls = ", ".join(f"'{p}'" for _, p in files)
     c.execute(f"copy (select portal || ',' || questionnaire_id from read_parquet([{urls}])) to '{out}' (format csv, header false, quote '')")
     print("wrote", out)
 
