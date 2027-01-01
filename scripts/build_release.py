@@ -146,6 +146,12 @@ def main():
                           "open_date": r["open_date"], "close_date": r["close_date"],
                           "raw_text": text if keep_raw else None})
             stats["usastaffing:" + r["parse_status"]] += 1
+            stats["quality:questions"] += len(r["questions"])
+            stats["quality:free_text"] += sum(q["question_type"] == "free_text" for q in r["questions"])
+            on_page = fetched.get((portal, qid), {}).get("n_choices")
+            if on_page is not None:
+                stats["quality:pages_checked"] += 1
+                stats["quality:choice_mismatch"] += sum(q["n_options"] for q in r["questions"]) != on_page
             for s in r["sections"]:
                 srows.append({"questionnaire_id": qid, "portal": portal, "block_index": s["block_index"],
                               "section": s["section"], "section_kind": s["section_kind"],

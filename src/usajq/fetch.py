@@ -44,6 +44,27 @@ RENDERED_JS = (
     "var head=/Position Title\\s+(?!Agency\\b)\\S/.test(t);"
     "return t.indexOf('Loading...')===-1 && t.length>600 && head;})()"
 )
+# The page draws answer choices as radio buttons and checkboxes, so its visible text has no "A.", "B." and the
+# parser can't tell a choice from more question text. From 2026-11-06 to 2027-01-01 most questions were saved
+# that way and published as free text. Write the letters into the page before reading it, and count the choices
+# so the batch can be checked against what the parser found. A list's own letters are kept only if they run A, B, C;
+# a filtered list (A, K, L ...) is relettered, or the parser would stop at the first gap.
+LETTER_JS = """() => {
+  let n = 0;
+  document.querySelectorAll('.answertext').forEach(block => {
+    const labels = [...block.querySelectorAll('.form-check label')];
+    const texts = labels.map(l => l.textContent.replace(/\\s+/g, ' ').trim());
+    const letter = i => String.fromCharCode(65 + Math.min(i, 25));
+    const own = t => /^[A-Z][.](\\s|$)/.test(t);
+    const inOrder = texts.every((t, i) => own(t) && t[0] === letter(i));
+    labels.forEach((label, i) => {
+      const t = texts[i];
+      label.textContent = inOrder ? t : letter(i) + '. ' + (own(t) ? t.slice(2).trim() : t);
+      n += 1;
+    });
+  });
+  return n;
+}"""
 EXIT_BLOCKED = 3
 EXIT_NO_CONTENT = 4
 # A run whose first attempts all come back without any questionnaire is not working. Stop and look.
@@ -216,7 +237,7 @@ async def fetch_usastaffing(items, raw_dir: Path, state: State, workers=None, de
                     qid, url = queue.get_nowait()
                 except asyncio.QueueEmpty:
                     break
-                status, text, note = None, "", ""
+                status, text, note, n_choices = None, "", "", None
                 try:
                     resp = await page.goto(url, wait_until="domcontentloaded", timeout=config.PAGE_TIMEOUT_MS)
                     status = resp.status if resp else None
@@ -225,6 +246,7 @@ async def fetch_usastaffing(items, raw_dir: Path, state: State, workers=None, de
                             await page.wait_for_function(RENDERED_JS, timeout=config.RENDER_WAIT_MS)
                         except Exception:
                             pass
+                    n_choices = await page.evaluate(LETTER_JS)
                     text = await page.inner_text("body", timeout=10000)
                 except Exception as e:  # timeouts and navigation errors are not refusals
                     note = f"{type(e).__name__}: {str(e)[:80]}"
@@ -233,7 +255,7 @@ async def fetch_usastaffing(items, raw_dir: Path, state: State, workers=None, de
                     why = note
                 if outcome == "ok":
                     (raw_dir / f"usastaffing_{qid}.txt").write_text(text, encoding="utf-8")
-                extra = {} if outcome == "ok" else {"snippet": text[:300]}
+                extra = {"n_choices": n_choices} if outcome == "ok" else {"snippet": text[:300]}
                 state.add("usastaffing", qid, outcome, url=url, http_status=status, n_chars=len(text), note=why, **extra)
                 counts[outcome] += 1
                 if outcome == "blocked":

@@ -50,3 +50,11 @@ def test_a_false_block_on_a_rendered_questionnaire_does_not_fail_the_run():
     # a real refusal still fails it: a 403, or a 200 block page without the questionnaire header
     for bad in ({**rec, "http_status": 403}, {**rec, "snippet": "Access Denied. Verify you are a human."}):
         assert any("refused" in x for x in health.check(att("ok", 50) + [bad], DAY))
+
+
+def test_quality_checks_catch_lost_choices():
+    """Guards against what happened 2026-11-06 to 2027-01-01: every page parsed, but choices were gone."""
+    from usajq.health import check_quality
+    assert check_quality({"questions": 1000, "free_text": 960, "pages_checked": 50, "choice_mismatch": 49})
+    assert len(check_quality({"questions": 1000, "free_text": 960})) == 1      # caught without the page count too
+    assert check_quality({"questions": 1000, "free_text": 55, "pages_checked": 50, "choice_mismatch": 1}) == []
