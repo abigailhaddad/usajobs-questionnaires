@@ -12,6 +12,9 @@ on:
       limit:
         description: "Most requests this run (the daily budget still applies)"
         default: "500"
+      reload_limit:
+        description: "Most pages to reload for missing answer choices (data/refetch_choices.csv)"
+        default: "100"
   schedule:
     - cron: "17 6 * * *"
 
@@ -26,7 +29,7 @@ concurrency:
 jobs:
   backfill:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 350
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       UQ_HF_DATASET: ${{ vars.UQ_HF_DATASET || 'abigailhaddad/usajobs-questionnaires' }}
@@ -63,7 +66,7 @@ jobs:
         id: fetch
         run: |
           set +e
-          xvfb-run -a python scripts/backfill.py --limit "${{ inputs.limit || '2500' }}" --have build/have.csv --raw-dir build/raw
+          xvfb-run -a python scripts/backfill.py --limit "${{ inputs.limit || '700' }}" --have build/have.csv --raw-dir build/raw
           echo "code=$?" >> "$GITHUB_OUTPUT"
           exit 0
 
@@ -97,12 +100,27 @@ jobs:
         if: ${{ steps.publish.outcome == 'success' }}
         run: python scripts/build_explorer_file.py --upload
 
+      # Pages saved without answer choices (2026-11-06 to 2027-01-01) that the text repair couldn't fix. Each
+      # reload replaces that page's rows, and what it teaches repairs other pages. Delete these steps and give the
+      # batch above its 2500 back once data/refetch_choices.csv is empty.
+      - name: Reload pages missing choices
+        id: reload
+        if: ${{ steps.fetch.outputs.code == '0' && (steps.publish.outcome == 'success' || steps.publish.outcome == 'skipped') }}
+        run: |
+          xvfb-run -a python scripts/reload.py --limit "${{ inputs.reload_limit || '2300' }}" --raw-dir build/reload_raw
+          if [ -n "$(ls -A build/reload_raw 2>/dev/null)" ]; then
+            python scripts/build_release.py build/reload_raw "" --out build/reload_batch --method live --state state/attempts.jsonl
+            python scripts/health.py --state state/attempts.jsonl --batch-stats build/reload_batch/stats.json --min-attempts 1
+            python scripts/apply_repair.py --replace build/reload_batch --upload
+            python scripts/build_explorer_file.py --upload
+          fi
+
       - name: Commit the state file
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add state/attempts.jsonl
+          git add state/attempts.jsonl data/refetch_choices.csv
           # new ids found today, if any (the folder only exists once there are some)
           if [ -d data/id_inventory_updates ]; then git add data/id_inventory_updates; fi
           git diff --cached --quiet || (git commit -m "Record fetch attempts and new ids [skip ci]" && git push)
